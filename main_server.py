@@ -118,8 +118,33 @@ app.add_middleware(
     allow_methods=['*'],
     allow_headers=['*'],
 )
-# outermost: strips /<lang> before anything routes on the path
+# strips /<lang> before anything routes on the path
 app.add_middleware(LanguageMiddleware)
+
+
+class HeadAsGetMiddleware:
+    """Answers HEAD like GET without the body. Pages are GET-only routes, so HEAD got
+    405, and link checkers and some crawlers read that as a broken page."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http' or scope['method'] != 'HEAD':
+            return await self.app(scope, receive, send)
+
+        async def send_headers_only(message):
+            if message['type'] == 'http.response.body':
+                if not message.get('more_body'):
+                    await send({'type': 'http.response.body', 'body': b''})
+                return
+            await send(message)
+
+        await self.app({**scope, 'method': 'GET'}, receive, send_headers_only)
+
+
+# outermost
+app.add_middleware(HeadAsGetMiddleware)
 # Optional: Enable if you use forms
 
 # ------------------------------------------------
