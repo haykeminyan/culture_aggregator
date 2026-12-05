@@ -6,7 +6,9 @@ Azure Translator (`AZURE_TRANSLATOR_KEY`, `AZURE_TRANSLATOR_REGION`), the Google
 Cloud Translation API (`GOOGLE_TRANSLATE_API_KEY`), else Google's keyless web
 endpoint. A monthly character budget (`TRANSLATE_MONTHLY_CHARS`; defaults to the free
 tier: 2,000,000 with Azure, 500,000 otherwise) stops new translations once spent;
-untranslated text shows in English until the next month."""
+untranslated text shows in English until the next month. A page never waits more
+than `TRANSLATE_WAIT_SECONDS` for the engine, and no database connection is held
+while it runs."""
 import asyncio
 import hashlib
 import re
@@ -148,15 +150,20 @@ async def _azure(texts: list[str], lang: str, html: bool) -> list[str]:
     return out
 
 
+_azure_off_until = 0.0
+
+
 async def _google(texts: list[str], lang: str, html: bool) -> list[str]:
-    global _paused_until
-    if os.getenv('AZURE_TRANSLATOR_KEY', '').strip() and AZURE_CODES.get(lang, lang):
+    global _paused_until, _azure_off_until
+    if (os.getenv('AZURE_TRANSLATOR_KEY', '').strip() and AZURE_CODES.get(lang, lang)
+            and time.monotonic() >= _azure_off_until):
         try:
             return await _azure(texts, lang, html)
         except Exception:
             # a wrong key (a Speech key answers 401) or a spent quota must not leave every
-            # description in English: log it and fall through to Google
-            logger.warning('Azure Translator failed for %s, trying Google', lang, exc_info=True)
+            # description in English: log it, skip Azure for a while, and use Google
+            _azure_off_until = time.monotonic() + PAUSE
+            logger.warning('Azure Translator failed for %s, using Google for now', lang, exc_info=True)
     if not _key():
         if time.monotonic() < _paused_until:
             raise RuntimeError('keyless translation paused after throttling')
@@ -179,6 +186,45 @@ async def _google(texts: list[str], lang: str, html: bool) -> list[str]:
     return out
 
 
+# A page waits at most this long for new translations, then shows English text and
+# the translation finishes in the background, so the next visit gets it. Googlebot is
+# usually the first visitor of a page in a new language, and slow answers make it
+# crawl less.
+WAIT = float(os.getenv('TRANSLATE_WAIT_SECONDS', '2.5'))
+_background: set = set()
+
+
+async def _translate_and_store(pool, lang: str, todo: list, hashes: dict, html: bool, size: int) -> dict:
+    """Calls the engine without holding a database connection, then saves the result."""
+    try:
+        translated = await _google(todo, lang, html)
+    except Exception:  # nothing was translated, so nothing is spent
+        async with pool.acquire() as conn:
+            await conn.execute(
+                'UPDATE translation_usage SET chars = chars - $2 WHERE month = $1',
+                date.today().strftime('%Y-%m'), size,
+            )
+        raise
+    async with pool.acquire() as conn:
+        await conn.executemany(
+            'INSERT INTO text_translation (lang, source_hash, translated) VALUES ($1, $2, $3)'
+            ' ON CONFLICT DO NOTHING',
+            [(lang, hashes[s], t) for s, t in zip(todo, translated)],
+        )
+    return {hashes[s]: t for s, t in zip(todo, translated)}
+
+
+def _keep(task):
+    """Lets a translation outlive the request that started it, and logs its failure."""
+    _background.add(task)
+
+    def done(t):
+        _background.discard(t)
+        if not t.cancelled() and t.exception():
+            logger.warning('machine translation failed for a page', exc_info=t.exception())
+    task.add_done_callback(done)
+
+
 async def translate_texts(pool, lang: str, texts: list, html: bool = False) -> list:
     """Same list back, with every string it can translate translated. Never raises."""
     if lang == DEFAULT_LANG or not any(texts):
@@ -194,9 +240,9 @@ async def translate_texts(pool, lang: str, texts: list, html: bool = False) -> l
             )
             done = {r['source_hash']: r['translated'] for r in rows}
             missing = [t for t in unique if hashes[t] not in done]
+            todo, size = [], 0
             if missing:
                 budget = await _reserve(conn, sum(len(t) for t in missing))
-                todo, size = [], 0
                 for t in missing:
                     if size + len(t) > budget:
                         break
@@ -207,21 +253,13 @@ async def translate_texts(pool, lang: str, texts: list, html: bool = False) -> l
                         'UPDATE translation_usage SET chars = chars - $2 WHERE month = $1',
                         date.today().strftime('%Y-%m'), budget - size,
                     )
-                if todo:
-                    try:
-                        translated = await _google(todo, lang, html)
-                    except Exception:  # nothing was translated, so nothing is spent
-                        await conn.execute(
-                            'UPDATE translation_usage SET chars = chars - $2 WHERE month = $1',
-                            date.today().strftime('%Y-%m'), size,
-                        )
-                        raise
-                    await conn.executemany(
-                        'INSERT INTO text_translation (lang, source_hash, translated) VALUES ($1, $2, $3)'
-                        ' ON CONFLICT DO NOTHING',
-                        [(lang, hashes[s], t) for s, t in zip(todo, translated)],
-                    )
-                    done.update({hashes[s]: t for s, t in zip(todo, translated)})
+        if todo:
+            task = asyncio.ensure_future(_translate_and_store(pool, lang, todo, hashes, html, size))
+            _keep(task)
+            try:
+                done.update(await asyncio.wait_for(asyncio.shield(task), WAIT))
+            except asyncio.TimeoutError:
+                logger.info('translation to %s still running, page served in English for now', lang)
     except Exception:
         logger.warning('machine translation failed for %s', lang, exc_info=True)
         return list(texts)
