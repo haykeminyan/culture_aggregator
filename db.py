@@ -15,7 +15,12 @@ config = {
     "port": int(os.getenv("POSTGRES_PORT", 5432)),
 }
 
-dsn = f"postgresql://{config['user']}:{config['password']}@{config['host']}:{config['port']}/{config['database']}"
+dsn = os.getenv("DATABASE_URL")
+
+if not dsn:
+    raise RuntimeError("DATABASE_URL is not configured")
+
+dsn = dsn.replace("postgresql+asyncpg://", "postgresql://", 1)
 
 _pool: Optional[asyncpg.pool.Pool] = None
 
