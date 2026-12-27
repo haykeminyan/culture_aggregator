@@ -1,12 +1,25 @@
 #!/bin/bash
-# Keeps the site up while deploying: the old container serves visitors (and Googlebot)
-# while the new image builds, then is swapped for the new one in a few seconds.
-# Stopping first (`docker compose down`) left the site down for the whole build, and
-# Search Console counted those minutes as "Server error (5xx)".
-set -e
+set -Eeuo pipefail
+
 COMPOSE="docker compose -f docker-compose.yaml -f docker-compose.prod.yaml"
-git pull
+
+# Pull latest changes
+git pull --ff-only
+
+# Build images while existing containers continue serving
 $COMPOSE build
+
+# Update application and other services
 $COMPOSE up -d
-docker image prune -f                         # удаляем только старые (dangling) образы, базовый python остаётся
-docker builder prune -f --filter until=168h   # чистим build cache старше недели, свежий кэш pip/слоёв остаётся
+
+# Recreate only Nginx to refresh bind-mounted configuration
+$COMPOSE up -d --no-deps --force-recreate nginx
+
+# Verify Nginx configuration
+docker exec culture_aggregator_nginx nginx -t
+
+# Cleanup dangling images
+docker image prune -f
+
+# Remove build cache older than 7 days
+docker builder prune -f --filter until=168h
