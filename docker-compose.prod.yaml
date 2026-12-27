@@ -6,26 +6,23 @@ services:
       args:
         ENV: production
     container_name: culture_aggregator
-    ports:
-      - "8002:8000"
-    volumes:
-      - .:/app
     env_file:
       - .env
     environment:
-      - PICCOLO_CONF=piccolo_conf
+      PICCOLO_CONF: piccolo_conf
     depends_on:
       postgres_data_culture:
         condition: service_healthy
     networks:
       - culture_aggregator_network
-    command: uvicorn main_server:app --host 0.0.0.0 --port 8002
+    command: uvicorn main_server:app --host 0.0.0.0 --port 7999
+    restart: unless-stopped
 
   nginx:
     image: nginx:alpine
     container_name: culture_aggregator_nginx
     ports:
-      - "127.0.0.1:8002:80"
+      - "127.0.0.1:7999:80"
     volumes:
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
@@ -40,7 +37,7 @@ services:
     env_file:
       - .env
     ports:
-      - '5437:5432'
+      - "127.0.0.1:5437:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
       interval: 3s
@@ -50,6 +47,7 @@ services:
       - postgres_data_culture:/var/lib/postgresql/data
     networks:
       - culture_aggregator_network
+    restart: unless-stopped
 
 volumes:
   postgres_data_culture:
