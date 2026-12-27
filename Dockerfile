@@ -17,7 +17,6 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     pip install -r requirements.txt \
         --extra-index-url https://download.pytorch.org/whl/cpu
 
-FROM base AS build
 COPY . .
 
 CMD ["uvicorn", "main_server:app", "--host", "0.0.0.0", "--port", "7999"]

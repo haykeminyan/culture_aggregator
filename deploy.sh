@@ -1,7 +1,7 @@
 #!/bin/bash
 set -Eeuo pipefail
 
-COMPOSE="docker compose -f docker-compose.yaml -f docker-compose.prod.yaml"
+COMPOSE="docker compose -f docker-compose.prod.yaml"
 
 # Pull latest changes
 git pull --ff-only
