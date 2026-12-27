@@ -18,7 +18,7 @@ services:
       postgres_data_culture:
         condition: service_healthy
     networks:
-      - charity_aggregator_network
+      - culture_aggregator_network
     command: uvicorn main_server:app --host 0.0.0.0 --port 8002
 
   nginx:
@@ -49,7 +49,7 @@ services:
     volumes:
       - postgres_data_culture:/var/lib/postgresql/data
     networks:
-      - charity_aggregator_network
+      - culture_aggregator_network
 
 volumes:
   postgres_data_culture:
